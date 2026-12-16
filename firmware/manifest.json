@@ -1,6 +1,6 @@
 {
   "version": "0.9.6-CRN.PL",
-  "built": "2026-12-15 10:06",
+  "built": "2026-12-16 20:27",
   "offsets": {
     "bootloader": "0x0",
     "partitions": "0x8000",
@@ -19,12 +19,12 @@
       "md5": "aab636e3bcb3b37c05f1eaff65236773"
     },
     "tama.bin": {
-      "bytes": 1711824,
-      "md5": "baa3a0c7ce4798c58edf69015fb37289"
+      "bytes": 1712512,
+      "md5": "63b6365dc3b8bc30931e138f12ecfee5"
     },
     "meets.bin": {
-      "bytes": 2024992,
-      "md5": "64e30db894168407eefed88198fc8e56"
+      "bytes": 2027680,
+      "md5": "7f6e889df9003dd8335046349dad5167"
     },
     "pix.bin": {
       "bytes": 949600,

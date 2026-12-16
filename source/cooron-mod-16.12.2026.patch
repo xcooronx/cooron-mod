@@ -1042,10 +1042,10 @@ index bdd9049..abda4eb 100644
    }
 diff --git a/firmware/tama/src/app/lang_pl.h b/firmware/tama/src/app/lang_pl.h
 new file mode 100644
-index 0000000..bf996ca
+index 0000000..962965a
 --- /dev/null
 +++ b/firmware/tama/src/app/lang_pl.h
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,197 @@
 +// (mod) The emulator's menus in Polish (Settings > Menu language). Every text the menus draw goes through uiTr (ui.cpp): a text found
 +// here in the left column is drawn as the right one. The games' own words are not touched. Kept short: the rows are as wide as before.
 +#pragma once
@@ -1070,6 +1070,7 @@ index 0000000..bf996ca
 +    {"Screen time", "Czas ekranu"},
 +    {"Tap to wake", "Budzenie dotykiem"},
 +    {"Return to game", "Powrót do gry"},
++    {"Reset ROM", "Resetuj ROM"},
 +    {"Brightness", "Jasność"},
 +    {"Display", "Wygląd"},
 +    {"Status bars", "Paski statusu"},
@@ -1242,11 +1243,65 @@ index 0000000..bf996ca
 +    {"Coupon", "Kupony"},
 +    {"Door Icon", "Ikona drzwi"},
 +};
+diff --git a/firmware/tama/src/app/lifecycle.cpp b/firmware/tama/src/app/lifecycle.cpp
+index 6e92b41..6b6bbfa 100644
+--- a/firmware/tama/src/app/lifecycle.cpp
++++ b/firmware/tama/src/app/lifecycle.cpp
+@@ -186,6 +186,8 @@ static bool saveGame(bool withSnapshot, bool ask = true) {
+     snapshotSaveBlocking(SAVE_TIMEOUT_MS);
+   if (game.isMeets)
+     meetsSaveClock();  // its clock chip goes on counting while it is away
++  if (game.isMeets && withSnapshot)
++    meetsSnapshotSave();  // (mod) Return to game "Direct": the whole toy, to go on where it was
+   saveToCard(withSnapshot);
+   if (!saveStuck())
+     return false;
+@@ -376,6 +378,17 @@ void lifecycleRestart() {
+     delay(1000);
+ }
+ 
++void lifecycleResetGame() {
++  Serial.printf("[swap] reset button for %s\n", gameName());
++  prefs.putBool("rstnow", true);  // read once by setup(): the reset press even with Return to game: Direct
++  SwitchRequest request = {};
++  request.kind = SWITCH_ROM;
++  strlcpy(request.path, game.path, sizeof request.path);
++  lifecycleSwitch(request);
++  for (;;)
++    delay(1000);
++}
++
+ void lifecyclePowerOff() {
+   Serial.println("[power] switching off");
+   audioSilence();
+diff --git a/firmware/tama/src/app/lifecycle.h b/firmware/tama/src/app/lifecycle.h
+index aed1f9d..a4638af 100644
+--- a/firmware/tama/src/app/lifecycle.h
++++ b/firmware/tama/src/app/lifecycle.h
+@@ -43,6 +43,9 @@ void lifecycleResume();
+ // Saves, then the power chip cuts all power; a short press of B wakes the board and the game resumes. With USB plugged in
+ // the chip may stay powered; it then deep-sleeps and A or C wake it. Does not return.
+ [[noreturn]] void lifecyclePowerOff();
++// (mod) Menu > Reset ROM: the running game is saved and started again with its reset button pressed (the saved game stays), whatever
++// Settings > Return to game says. Does not return.
++[[noreturn]] void lifecycleResetGame();
+ 
+ // "Load files via USB" (the menu): saves the running game, closes its card file and turns the card into a USB drive. False (nothing
+ // changed): no card.
 diff --git a/firmware/tama/src/app/meets.cpp b/firmware/tama/src/app/meets.cpp
-index 0c9a0e5..5f43055 100644
+index 0c9a0e5..ec9d4b3 100644
 --- a/firmware/tama/src/app/meets.cpp
 +++ b/firmware/tama/src/app/meets.cpp
-@@ -11,8 +11,10 @@
+@@ -3,6 +3,8 @@
+ #include "meets.h"
+ 
+ #include <Preferences.h>
++#include <SD.h>
++#include <esp_rom_crc.h>
+ #include <esp_heap_caps.h>
+ #include <xtensa_perfmon_access.h>
+ #include <xtensa/xt_perf_consts.h>
+@@ -11,8 +13,10 @@
  #include "../meets/meets_clockkeep.h"
  #include "../meets/meets_keys.h"
  #include "../meets/meets_sound.h"
@@ -1257,7 +1312,7 @@ index 0c9a0e5..5f43055 100644
  #include "boardtime.h"
  #include "buttons.h"
  #include "core_exports.h"
-@@ -44,7 +46,7 @@ static bool resyncWanted = true;
+@@ -44,7 +48,7 @@ static bool resyncWanted = true;
  
  // The audio clock: wall seconds since the Meets started. The emulation may run behind real time; the sound must not.
  static inline double wallSeconds() {
@@ -1266,7 +1321,7 @@ index 0c9a0e5..5f43055 100644
  }
  
  void meetsCopyPicture(uint16_t *image128) {
-@@ -86,7 +88,7 @@ static int backlightLevel() {
+@@ -86,7 +90,7 @@ static int backlightLevel() {
  // is kept under 20, so the screen stays on and the toy goes on living on it; a wake-up from its alarm (backlight off) is left to go back to sleep.
  // The two 2018 Japanese builds count another way: there the setting does nothing yet.
  static void keepAwakeIfAlwaysOn(bool lit) {
@@ -1275,7 +1330,7 @@ index 0c9a0e5..5f43055 100644
      return;
    const uint32_t at = core->fw->idle_secs;
    static bool told = false;
-@@ -167,7 +169,7 @@ static bool chipStoreOpen = false;
+@@ -167,7 +171,7 @@ static bool chipStoreOpen = false;
  // chip's timer: only while the game runs. Never 0 (meets_clockkeep.h takes 0 as "no clock").
  static uint32_t epochAtStart = 1000000;  // a game without a record: any start will do
  static uint32_t realEpoch(bool = false) {
@@ -1284,7 +1339,7 @@ index 0c9a0e5..5f43055 100644
    return epoch ? epoch : 1;
  }
  static void chipStoreRecord() {
-@@ -186,7 +188,7 @@ static void chipGiveBack() {
+@@ -186,7 +190,7 @@ static void chipGiveBack() {
    snprintf(key, sizeof key, "c%08lx", (unsigned long)game.hash);
    const bool got = chipStoreOpen && chipStore.getBytesLength(key) == sizeof rec && chipStore.getBytes(key, &rec, sizeof rec) == sizeof rec;
    if (got && rec.magic == MEETS_CHIP_MAGIC)  // on from the record's own count: the time this game was not running adds nothing
@@ -1293,7 +1348,136 @@ index 0c9a0e5..5f43055 100644
    const uint32_t epoch = got && rec.magic == MEETS_CHIP_MAGIC ? rec.epoch : realEpoch(true);
    if (meets_chip_restore(&chipKeep, core, got ? &rec : nullptr, epoch, (uint32_t)core->tick_n))
      Serial.printf("[meets] clock chip kept: given back as it was left (the time away is not counted), chip count %lu\n", (unsigned long)core->ext_time);
-@@ -317,7 +319,7 @@ void meetsStart() {
+@@ -308,6 +312,128 @@ static bool boardTimePending = true;  // applied in the first loop pass: the gam
+ // When each 4 KB page of the game's flash was last written to the card (persistStep). MEETS_NGRAN * 16 of them, in PSRAM (meetsStart): 8 KB of internal memory the Bluetooth radio needs
+ static uint32_t *pageSavedMs = nullptr;
+ 
++
++// ---- (mod) Return to game "Direct" for the Meets / On: the whole toy (CPU, RAM, registers) to the card when the game is left, given back
++// at the next start: it goes on where it was, as the colour games do from their snapshot. "<rom>.mst" beside the ROM; used once.
++struct MstHeader {
++  char magic[4];     // "MST1"
++  uint32_t hash;     // game.hash
++  uint32_t coreSize; // sizeof(MeetsCore): another build's file is not used
++  uint32_t pages;    // register pages after the RAM
++  uint32_t crc;      // of the core, the RAM and the pages
++};
++static void mstPath(char *out, size_t size, const char *ending) {
++  strlcpy(out, game.path, size);
++  const size_t n = strlen(out);
++  if (n > 4 && !strcasecmp(out + n - 4, ".bin"))
++    out[n - 4] = 0;
++  strlcat(out, ending, size);
++}
++void meetsSnapshotSave() {
++  char path[80];
++  mstPath(path, sizeof path, ".mst");
++  SD.remove(path);
++  if (!core || !resumeDirect() || prefs.getBool("rstnow", false))  // (Reset ROM: the toy starts from its reset, CONTINUE)
++    return;
++  if (meetsBleBusy()) {
++    Serial.println("[meets-snap] not saved: the radio is on (CONTINUE next time)");
++    return;
++  }
++  const uint32_t t0 = millis();
++  MstHeader h = {{'M', 'S', 'T', '1'}, game.hash, (uint32_t)sizeof(MeetsCore), (uint32_t)core->mm_n, 0};
++  uint32_t crc = esp_rom_crc32_le(0, (const uint8_t *)core, sizeof(MeetsCore));
++  crc = esp_rom_crc32_le(crc, core->sram, MEETS_SRAM_SIZE);
++  for (int i = 0; i < core->mm_n; i++)
++    crc = esp_rom_crc32_le(crc, core->mm[i], 4096);
++  h.crc = crc;
++  File f = SD.open(path, FILE_WRITE);
++  bool ok = (bool)f;
++  if (ok) {
++    ok = f.write((const uint8_t *)&h, sizeof h) == sizeof h && f.write((const uint8_t *)core, sizeof(MeetsCore)) == sizeof(MeetsCore) &&
++         f.write(core->sram, MEETS_SRAM_SIZE) == MEETS_SRAM_SIZE;
++    for (int i = 0; ok && i < core->mm_n; i++)
++      ok = f.write(core->mm[i], 4096) == 4096;
++    f.close();
++  }
++  if (!ok)
++    SD.remove(path);
++  Serial.printf("[meets-snap] saved %s: %s, %d register pages, asleep %d, pc %08lx, %lu ms\n", path, ok ? "ok" : "FAILED", core->mm_n,
++                core->powered_off, (unsigned long)core->r[15], (unsigned long)(millis() - t0));
++}
++static bool snapshotRestore() {
++  char path[80];
++  mstPath(path, sizeof path, ".mst");
++  File f = SD.open(path, FILE_READ);
++  if (!f) {
++    Serial.println("[meets-snap] no snapshot: the toy starts as usual");
++    return false;
++  }
++  const bool wanted = resumeDirect();
++  MstHeader h;
++  bool ok = wanted && f.read((uint8_t *)&h, sizeof h) == sizeof h && !memcmp(h.magic, "MST1", 4) && h.hash == game.hash &&
++            h.coreSize == sizeof(MeetsCore) && h.pages <= MEETS_PAGES &&
++            f.size() == sizeof h + sizeof(MeetsCore) + MEETS_SRAM_SIZE + (size_t)h.pages * 4096;
++  MeetsCore *live = ok ? (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM) : nullptr;
++  MeetsCore *shot = ok ? (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM) : nullptr;
++  uint8_t *ram = ok ? (uint8_t *)heap_caps_malloc(MEETS_SRAM_SIZE, MALLOC_CAP_SPIRAM) : nullptr;
++  uint8_t *pages = ok && h.pages ? (uint8_t *)heap_caps_malloc((size_t)h.pages * 4096, MALLOC_CAP_SPIRAM) : nullptr;
++  ok = ok && live && shot && ram && (pages || !h.pages);
++  ok = ok && f.read((uint8_t *)shot, sizeof(MeetsCore)) == sizeof(MeetsCore) && f.read(ram, MEETS_SRAM_SIZE) == MEETS_SRAM_SIZE &&
++       (!h.pages || f.read(pages, (size_t)h.pages * 4096) == (size_t)h.pages * 4096);
++  if (ok) {
++    uint32_t crc = esp_rom_crc32_le(0, (const uint8_t *)shot, sizeof(MeetsCore));
++    crc = esp_rom_crc32_le(crc, ram, MEETS_SRAM_SIZE);
++    if (h.pages)
++      crc = esp_rom_crc32_le(crc, pages, (size_t)h.pages * 4096);
++    ok = crc == h.crc;
++  }
++  f.close();
++  SD.remove(path);  // used once: a later start without a new snapshot goes the usual way
++  if (ok) {
++    memcpy(live, core, sizeof(MeetsCore));
++    memcpy(core, shot, sizeof(MeetsCore));
++    // what belongs to this run, not to the file: memory, the loaded flash image, the hooks into the host
++    memcpy(core->rom, live->rom, sizeof core->rom);
++    core->rom_ff = live->rom_ff;
++    memcpy(core->rom_dirty, live->rom_dirty, sizeof core->rom_dirty);
++    memcpy(core->rom_sub, live->rom_sub, sizeof core->rom_sub);
++    core->rom_paged_from = live->rom_paged_from;
++    core->rom_pages_held = live->rom_pages_held;
++    core->rom_ro_lo = live->rom_ro_lo;
++    core->rom_ro_hi = live->rom_ro_hi;
++    core->rom_ro_copied = live->rom_ro_copied;
++    core->oom_n = live->oom_n;
++    core->sram = live->sram;
++    memcpy(core->sram, ram, MEETS_SRAM_SIZE);
++    for (int i = 0; i < MEETS_PAGES; i++)
++      core->mm[i] = live->mm[i];
++    for (int i = 0; i < (int)h.pages; i++) {
++      if (!core->mm[i])
++        core->mm[i] = (uint8_t *)heap_caps_calloc(1, 4096, MALLOC_CAP_SPIRAM);
++      if (core->mm[i])
++        memcpy(core->mm[i], pages + (size_t)i * 4096, 4096);
++    }
++    core->mm_n = (int)h.pages;
++    core->mm_last = nullptr;
++    core->on_flush = live->on_flush;
++    core->on_tone = live->on_tone;
++    core->user = live->user;
++    core->on_module = live->on_module;
++    core->on_module_reset = live->on_module_reset;
++    core->fw = &core->fw_found;
++    core->win_base = 0;
++    core->win_lo = 0;
++    core->win_len = 0;
++    core->inval = 1;
++    core->stop = 0;
++  }
++  free(live);
++  free(shot);
++  free(ram);
++  free(pages);
++  Serial.printf("[meets-snap] %s: %s\n", path, ok ? "the toy goes on where it was left" : wanted ? "NOT usable: the toy starts as usual" : "Return to game is Start screen: not used");
++  return ok;
++}
+ void meetsStart() {
+   // The CPU state is touched on every instruction: keep it out of PSRAM.
+   core = (MeetsCore *)heap_caps_calloc(1, sizeof(MeetsCore), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+@@ -317,7 +443,7 @@ void meetsStart() {
    core->sram = sram;
    audioSetClock(wallSeconds);  // not E->emu_secs: the main loop sets that, and a screen redraw holding it up froze the sound mid-note
    core->rom_ff = rom_ff_page;
@@ -1302,7 +1486,24 @@ index 0c9a0e5..5f43055 100644
    soundPlace = MeetsSound{};  // the audio clock starts again: nothing placed on the old one counts
    int pagedGranules = 0;
    for (int g = 0; g < MEETS_NGRAN; g++) {
-@@ -452,8 +454,8 @@ static void runDueTicks(uint64_t *nextTickUs) {
+@@ -353,6 +479,7 @@ void meetsStart() {
+   meetsBleAttach(core);
+   const uint32_t scanStartMs = millis();
+   meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
++  const bool restored = snapshotRestore();  // (mod) Return to game "Direct": the whole toy as it was left
+   chipGiveBack();
+   const MeetsFw *f = core->fw;
+   Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s, DOWNLOAD countdown %s\n", (unsigned long)(millis() - scanStartMs),
+@@ -366,6 +493,8 @@ void meetsStart() {
+   lcd->madctl = 0;
+   memset(lcd->gram, 0, sizeof lcd->gram);
+   E->stay_awake = true;  // the panel is always lit (the firmware has no LCD sleep that is modelled)
++  if (restored)
++    onFlush(core, nullptr);  // (mod) the picture it had when it was left: on the screen at once
+   Serial.printf("[meets] core ready: %u KB SRAM, HLE renderer %s, native functions %s\n", (unsigned)(MEETS_SRAM_SIZE / 1024),
+                 core->hle ? "on" : "off", core->native_found ? "on" : "off (another firmware build)");
+ }
+@@ -452,8 +581,8 @@ static void runDueTicks(uint64_t *nextTickUs) {
    static float usPerInstruction = 0.6f;
    static bool endedAtGate = false;  // the tick before left the main loop idle at its gate
    const uint64_t sliceEnd = esp_timer_get_time() + SLICE_US;
@@ -1313,7 +1514,7 @@ index 0c9a0e5..5f43055 100644
      const uint64_t r0 = esp_timer_get_time();
      // The toy's CPU is slow: what the native renderer drew instantly is paid for in ticks first.
      uint32_t budget = meets_budget(core);
-@@ -599,12 +601,15 @@ static void printStats(uint32_t ms) {
+@@ -599,12 +728,15 @@ static void printStats(uint32_t ms) {
  void meetsLoop() {
    static uint64_t lastKeyPollUs = 0, lastRenderUs = 0, nextTickUs = 0;
    uint64_t now = esp_timer_get_time();
@@ -1332,7 +1533,7 @@ index 0c9a0e5..5f43055 100644
    const uint64_t emulationStart = now;
    runDueTicks(&nextTickUs);
    meetsBleTick(millis());  // the game's Bluetooth module (meets_ble.h): what it and the radio have for each other
-@@ -621,6 +626,7 @@ void meetsLoop() {
+@@ -621,6 +753,7 @@ void meetsLoop() {
  
    if (now - lastKeyPollUs > 12000) {
      batteryMeterTick();
@@ -1340,7 +1541,7 @@ index 0c9a0e5..5f43055 100644
      lastKeyPollUs = now;
      uint8_t pressed;
      if (buttonsPoll(&pressed)) {
-@@ -701,7 +707,7 @@ void meetsLoop() {
+@@ -701,7 +834,7 @@ void meetsLoop() {
    // Ahead of the clock: rest. The ticks are 1 ms apart, so an awake toy is rarely 2 ms ahead; a sleeping one (cheap ticks, nothing to draw)
    // rests on every pass, at 80 MHz and on battery in light sleep, and the ticks it missed are run on waking. Called on every pass all the
    // same: the clock must go back to 240 MHz the moment the toy wakes.
@@ -1349,7 +1550,7 @@ index 0c9a0e5..5f43055 100644
  }
  
  // ---- serial commands that only make sense for the Meets ----------------------------------------------------------------
-@@ -929,4 +935,115 @@ bool meetsConsole(int command) {
+@@ -929,4 +1062,115 @@ bool meetsConsole(int command) {
        return false;
    }
  }
@@ -1465,8 +1666,28 @@ index 0c9a0e5..5f43055 100644
 +  return true;
 +}
  #endif  /* TAMA_HAS_MEETS */
+diff --git a/firmware/tama/src/app/meets.h b/firmware/tama/src/app/meets.h
+index 232a2f3..a446024 100644
+--- a/firmware/tama/src/app/meets.h
++++ b/firmware/tama/src/app/meets.h
+@@ -24,6 +24,9 @@ bool meetsConsole(int command);
+ void meetsCopyPicture(uint16_t *image128);
+ // The game is about to be left (another game, power off): its clock chip's record is stored as it is now (meets/meets_clockkeep.h).
+ void meetsSaveClock();
++// (mod) Return to game "Direct": the whole toy (CPU, RAM, registers) to "<rom>.mst" on the card when the game is left; the next start
++// goes on from it (meetsStart). With "Start screen" the file is removed.
++void meetsSnapshotSave();
+ #else  // the Tamagotchi app: the Meets / On has its own app (flavor.h); a Meets ROM never gets as far as these
+ static inline void meetsStart() {}
+ static inline void meetsLoop() {}
+@@ -31,4 +34,5 @@ static inline bool meetsPersistStep() { return false; }
+ static inline bool meetsConsole(int) { return false; }
+ static inline void meetsCopyPicture(uint16_t *) {}
+ static inline void meetsSaveClock() {}
++static inline void meetsSnapshotSave() {}
+ #endif
 diff --git a/firmware/tama/src/app/menus.cpp b/firmware/tama/src/app/menus.cpp
-index 25aea3a..28f3b80 100644
+index 25aea3a..6bddda7 100644
 --- a/firmware/tama/src/app/menus.cpp
 +++ b/firmware/tama/src/app/menus.cpp
 @@ -1,3 +1,4 @@
@@ -1577,11 +1798,12 @@ index 25aea3a..28f3b80 100644
    Serial.printf("[swap] menu closed, %s\n", picked ? "game picked" : "no choice");
    return picked;
  }
-@@ -896,16 +946,27 @@ enum SettingsRow {
+@@ -896,16 +946,28 @@ enum SettingsRow {
    ROW_GAME,
    ROW_DOWNLOADS,  // P's (VDP pierces are among them), iD L, iD and 4U, from the card only
    ROW_FIGURE,     // Tama-Go only: the figure stage
 +  ROW_EZ_POINTS,  // mod: EZ Gotchi, the Gotchi Points edited (statusbars.h)
++  ROW_RESET_ROM,  // mod: "Reset ROM": the toy's reset button (the saved game stays: LOAD / CLEAR, the start screen, CONTINUE); not the classics
    ROW_USB,        // "Load files via USB": the card as a drive on a PC (above Settings: the owner, 27 November)
    ROW_SETTINGS,   // opens the settings page
    ROW_POWER_OFF,
@@ -1605,7 +1827,7 @@ index 25aea3a..28f3b80 100644
    ROW_TOUCH_OFF,  // the 4U and 4U+ only: "Disable touch screen", no store point from a finger on the screen (the owner, 28 November)
    ROW_BEZEL,
    ROW_BEZEL_LEVEL,
-@@ -918,7 +979,7 @@ enum SettingsRow {
+@@ -918,10 +980,11 @@ enum SettingsRow {
    ROW_BACK,
    ROW_COUNT
  };
@@ -1614,7 +1836,11 @@ index 25aea3a..28f3b80 100644
  static bool onSettingsPage = false;
  static int scrollTop = 0;  // the first row shown when the page has more rows than fit
  static bool powerOffArmed = false;  // "Power off" was pressed once: B again does it
-@@ -943,6 +1004,16 @@ static void buildVisibleRows() {
++static bool resetArmed = false;     // (mod) "Reset ROM" was pressed once: B again does it
+ static bool downloadsAvailable = false;  // looked up once each time the menu opens: it asks the card
+ 
+ // The rows of the page shown.
+@@ -943,6 +1006,18 @@ static void buildVisibleRows() {
        continue;
      if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
        continue;
@@ -1624,25 +1850,35 @@ index 25aea3a..28f3b80 100644
 +      continue;
 +    if (r == ROW_STATUS_BARS && !statusBarsSupported())
 +      continue;
-+    if (r == ROW_RESUME && (game.isMeets || game.isE0c6))
++    if (r == ROW_RESUME && game.isE0c6)
++      continue;
++    if (r == ROW_RESET_ROM && game.isE0c6)  // a classic's reset button starts a new egg: not offered
 +      continue;
 +    if (r == ROW_TAP_WAKE && !touchAvailable())
 +      continue;
      if (r == ROW_SHAKE_SHOT && !shakeAvailable())
        continue;
      visibleRows[visibleCount++] = r;
-@@ -1012,8 +1083,8 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
+@@ -955,6 +1030,7 @@ static void openPage(bool settings, int *selected) {
+   buildVisibleRows();
+   scrollTop = 0;
+   powerOffArmed = false;
++  resetArmed = false;
+   *selected = 0;
+   for (int i = 0; i < visibleCount && !settings; i++) {
+     if (visibleRows[i] == ROW_SETTINGS)
+@@ -1012,8 +1088,8 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
      menuLookTitleNote("V" TAMA_EMU32_VERSION);  // version.h: it follows every published build
  
    static const char *const LABELS[ROW_COUNT] = {
 -      "Game selection", "DLC", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
 -      "Screen", "Brightness", "Volume", "Language", "Processor speed", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
-+      "Game selection", "DLC", "Load figure", "Gotchi points", "Load files via USB", "Settings", "Power off", "Back",
++      "Game selection", "DLC", "Load figure", "Gotchi points", "Reset ROM", "Load files via USB", "Settings", "Power off", "Back",
 +      "Menu language", "Screen", "Screen time", "Tap to wake", "Return to game", "Brightness", "Display", "Status bars", "Volume", "Language", "Processor speed", "Game speed", "Speed timer", "Slow on keys", "Slow on call", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
        "Shake screenshot", "Screen direction", "Touch calibration", "Tutorial", "Back"};
    keepSelectionShown(selected);
    const int rowH = settingsRowH();
-@@ -1052,6 +1123,52 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
+@@ -1052,6 +1128,52 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
        case ROW_CPU_SPEED:
          snprintf(value, sizeof value, "%s", e0c6FastMenus() ? "Fast menus" : "Normal");
          break;
@@ -1695,7 +1931,22 @@ index 25aea3a..28f3b80 100644
        case ROW_BEZEL:
          snprintf(value, sizeof value, "%s", bezelName());
          break;
-@@ -1205,6 +1322,171 @@ static bool runBorderList(uint16_t *canvas) {
+@@ -1074,9 +1196,13 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
+         if (powerOffArmed)
+           snprintf(value, sizeof value, "Press B again");
+         break;
++      case ROW_RESET_ROM:
++        if (resetArmed)
++          snprintf(value, sizeof value, "Press B again");
++        break;
+     }
+     // (a long value, a figure's file name, is cut to the room right of the label: menuLookRow)
+-    menuLookRow(SETTINGS_ROW_TOP + (i - scrollTop) * rowH, rowH, i == selected, label, value, row == ROW_POWER_OFF && powerOffArmed);
++    menuLookRow(SETTINGS_ROW_TOP + (i - scrollTop) * rowH, rowH, i == selected, label, value, (row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_RESET_ROM && resetArmed));
+   }
+   // nothing under the rows: a row's name and value say what it is (the owner, 24 November: no describing lines); only a warning
+   if (menuNote)
+@@ -1205,6 +1331,171 @@ static bool runBorderList(uint16_t *canvas) {
    return changed;
  }
  
@@ -1867,7 +2118,7 @@ index 25aea3a..28f3b80 100644
  static bool changeSetting(int row) {
    switch (row) {
      case ROW_SCREEN:
-@@ -1229,6 +1511,35 @@ static bool changeSetting(int row) {
+@@ -1229,6 +1520,35 @@ static bool changeSetting(int row) {
      case ROW_CPU_SPEED:
        e0c6SetFastMenus(!e0c6FastMenus());
        return false;
@@ -1903,10 +2154,32 @@ index 25aea3a..28f3b80 100644
      case ROW_TOUCH_OFF:
        gameSettings.touchOff = gameSettings.touchOff ? 0 : 1;
        gameSaveSetting("tch", gameSettings.touchOff);
-@@ -1377,6 +1688,14 @@ bool menuRun(SwitchRequest *request) {
+@@ -1301,6 +1621,7 @@ bool menuRun(SwitchRequest *request) {
+   panelCache = cacheAlloc();
+   audioSilence();
+   powerOffArmed = false;
++  resetArmed = false;
+   menuNote = nullptr;
+   downloadsAvailable = dlcAvailable();  // before the rows are chosen: the Downloads row needs it
+   onSettingsPage = false;
+@@ -1331,6 +1652,8 @@ bool menuRun(SwitchRequest *request) {
+       selected = menuStep(selected, events, visibleCount);
+       redraw = true;
+       powerOffArmed = false;
++      resetArmed = false;
++  resetArmed = false;
+       menuNote = nullptr;
+     }
+     if (tapped) {
+@@ -1377,6 +1700,19 @@ bool menuRun(SwitchRequest *request) {
            powerOffArmed = true;  // the first press asks, the second switches off
          else
            lifecyclePowerOff();
++      } else if (row == ROW_RESET_ROM) {
++        if (!resetArmed)
++          resetArmed = true;  // (mod) the first press asks, the second resets
++        else
++          lifecycleResetGame();  // does not return
 +      } else if (row == ROW_EZ_POINTS) {
 +        runPointsPage(canvas);  // (mod) backing out returns here
 +        menuKeysBegin(&keys);
@@ -2313,10 +2586,10 @@ index 7ae6894..8898af8 100644
  void shakeSetEnabled(bool on);
 diff --git a/firmware/tama/src/app/statusbars.cpp b/firmware/tama/src/app/statusbars.cpp
 new file mode 100644
-index 0000000..adc7746
+index 0000000..dd322a4
 --- /dev/null
 +++ b/firmware/tama/src/app/statusbars.cpp
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,517 @@
 +#include "statusbars.h"
 +
 +#include "../flavor.h"
@@ -2421,7 +2694,8 @@ index 0000000..adc7746
 +    if (game.isE0c6 ? !e0c6PetStats(&h, &hp) : !tamagoPetStats(&h, &hp))
 +      return p;
 +    const int n = game.isE0c6 ? 4 : 5;
-+    p = {true, game.isTamago, (int8_t)n, false, (int8_t)h, (int16_t)hp, (int16_t)n};
++    // (mod) Tama-Go and Friends: the overfed slot "+" on top, as in the colour games
++    p = {true, game.isTamago, (int8_t)n, game.isTamago, (int8_t)min(h, game.isTamago ? n + 1 : n), (int16_t)hp, (int16_t)n};
 +    return p;
 +  }
 +  const CareInfo *c = careFind();
@@ -2863,7 +3137,7 @@ index 0000000..aaf5b94
 +uint32_t ezPointsMax();
 +void ezPointsSet(uint32_t v);
 diff --git a/firmware/tama/src/app/tamago.cpp b/firmware/tama/src/app/tamago.cpp
-index 2ea219c..eda8a4c 100644
+index 2ea219c..24c9909 100644
 --- a/firmware/tama/src/app/tamago.cpp
 +++ b/firmware/tama/src/app/tamago.cpp
 @@ -12,6 +12,7 @@
@@ -3031,21 +3305,32 @@ index 2ea219c..eda8a4c 100644
      lastKeyPollUs = now;
      uint8_t pressed;
      buttonsPoll(&pressed);
-@@ -839,3 +914,68 @@ void tamagoLoop() {
+@@ -839,3 +914,81 @@ void tamagoLoop() {
    }
    powerMonoStep(dark, keptUp);  // rests (delay(1)); with the screen dark, a slower clock and on battery light sleep
  }
 +
 +// (mod) status bars (statusbars.cpp): the Tama-Go's and the Friends' hunger at RAM 0x326 and happiness at 0x327, 0..5 hearts (Paramix
-+// Studio's T7Emu, GPL-3.0: the same places on both)
++// Studio's T7Emu, GPL-3.0: the same places on both). (mod) Overfed, the hunger goes above 5: still the pet's data (it used to hide the
++// bars until the pet got hungry again); up to 9 is taken, more is not the pet's data. The same for the happiness above 5 (snacks): the
++// gauge shows it full.
 +bool tamagoPetStats(int *hunger, int *happy) {
 +  if (!core)
 +    return false;
 +  const int h = core->ram[0x326], p = core->ram[0x327];
-+  if (h > 5 || p > 5)
++  if (h > 9 || p > 9)
 +    return false;
++  static int toldH = -1, toldP = -1;
++  if (h > 5 && h != toldH) {
++    toldH = h;
++    Serial.printf("[tamago] overfed: hunger %d\n", h);
++  }
++  if (p > 5 && p != toldP) {
++    toldP = p;
++    Serial.printf("[tamago] over happy: happiness %d\n", p);
++  }
 +  *hunger = h;
-+  *happy = p;
++  *happy = p > 5 ? 5 : p;
 +  return true;
 +}
 +
@@ -3057,8 +3342,10 @@ index 2ea219c..eda8a4c 100644
 +  int h, p;
 +  if (!tamagoPetStats(&h, &p))
 +    return false;
-+  core->ram[0x326] = 5;
-+  core->ram[0x327] = 5;
++  if (h < 5)  // (mod) never lowers: an overfed pet stays overfed, a happiness above 5 stays
++    core->ram[0x326] = 5;
++  if (core->ram[0x327] < 5)
++    core->ram[0x327] = 5;
 +  const bool fr = core->model == TG_MODEL_FRIENDS;
 +  const uint16_t pp = fr ? 0x13D : 0x39D, dr = fr ? 0x180 : 0x182;
 +  if (core->ram[pp]) {
@@ -6658,7 +6945,7 @@ index a3cff11..77bca5d 100644
 -static const UiFont uif_H = {uif_H_g, 206, uif_H_bits, 44, 35};
 +static const UiFont uif_H = {uif_H_g, 222, uif_H_bits, 44, 35};
 diff --git a/firmware/tama/tama.ino b/firmware/tama/tama.ino
-index 500a592..3b40fcc 100644
+index 500a592..acd586e 100644
 --- a/firmware/tama/tama.ino
 +++ b/firmware/tama/tama.ino
 @@ -25,6 +25,7 @@
@@ -6669,19 +6956,23 @@ index 500a592..3b40fcc 100644
  #include "src/app/snapshot.h"
  #include "src/app/tamago.h"
  #include "src/app/version.h"
-@@ -93,7 +94,10 @@ static void startEmulator(const DeviceProfile *device) {
+@@ -93,7 +94,14 @@ static void startEmulator(const DeviceProfile *device) {
    E->auto_link = true;
    gameApplyRomPatches();  // before the saved game is restored: the restore keeps the overlay pointers
  
 -  const bool pressResetAfterSwitch = prefs.getBool("rst", false);
 +  // (mod) Return to game: Direct leaves the reset-button press out, the game goes on where it was left (app.h)
-+  const bool pressResetAfterSwitch = prefs.getBool("rst", false) && !resumeDirect();
-+  if (prefs.getBool("rst", false) && resumeDirect())
++  const bool resetAsked = prefs.getBool("rstnow", false);  // Menu > Reset ROM
++  prefs.putBool("rstnow", false);
++  const bool pressResetAfterSwitch = prefs.getBool("rst", false) && (!resumeDirect() || resetAsked);
++  if (resetAsked)
++    Serial.println("[emu] Reset ROM: the reset button is pressed");
++  else if (prefs.getBool("rst", false) && resumeDirect())
 +    Serial.println("[emu] return to game: direct, no reset-button press");
    prefs.putBool("rst", false);
    if (game.isMeets) {
      meetsStart();
-@@ -151,6 +155,7 @@ void setup() {
+@@ -151,6 +159,7 @@ void setup() {
      fatalScreen("partition table missing");
    prefs.begin("tama", false);
    menuLoadLook();  // the Menu colour, before the setup screens draw
@@ -6689,7 +6980,7 @@ index 500a592..3b40fcc 100644
    buttonsReloadRotation();
    displayAllocBand();  // the setup screens use the display's band buffer
    touchBegin();
-@@ -222,7 +227,7 @@ void setup() {
+@@ -222,7 +231,7 @@ void setup() {
    if (!displayAllocBand() || !displayAllocFrameCopy())
      fatalScreen("no memory for framebuffer");
  
@@ -6698,7 +6989,7 @@ index 500a592..3b40fcc 100644
    // The Meets, the Tama-Go and the first-generation handhelds are not S1C33 chips: any device profile does, its core is not used.
    const DeviceProfile *device = device_find((game.isMeets || game.isTamago || game.isE0c6) ? "ps" : ROM_PROFILES[profile].device);
    startEmulator(device);
-@@ -245,6 +250,7 @@ void setup() {
+@@ -245,6 +254,7 @@ void setup() {
  }
  
  void loop() {

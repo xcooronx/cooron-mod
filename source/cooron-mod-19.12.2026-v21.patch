@@ -698,7 +698,7 @@ index 0000000..66454e4
 +
 +void memSearchCommand(const String &line);
 diff --git a/firmware/pix/src/app/menu.cpp b/firmware/pix/src/app/menu.cpp
-index a1fdc0d..9d778b8 100644
+index a1fdc0d..c53daf8 100644
 --- a/firmware/pix/src/app/menu.cpp
 +++ b/firmware/pix/src/app/menu.cpp
 @@ -12,9 +12,11 @@
@@ -728,16 +728,17 @@ index a1fdc0d..9d778b8 100644
 -enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_BACK, ROW_COUNT };
 -static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Load files via USB", "Settings",
 -                                              "Power off", "Brightness", "Volume", "Menu colour", "Back"};
-+enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_POINTS, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_STRETCH, ROW_BACK, ROW_COUNT };
-+static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Gotchi points", "Load files via USB", "Settings",
++enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_POINTS, ROW_RESET, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_STRETCH, ROW_BACK, ROW_COUNT };
++static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Gotchi points", "Reset ROM", "Load files via USB", "Settings",
 +                                              "Power off", "Brightness", "Volume", "Menu colour", "Stretch to fit", "Back"};
  enum Page { PAGE_MENU, PAGE_SETTINGS, PAGE_COUNT };
- constexpr int PAGE_ROWS_MAX = 8;
+-constexpr int PAGE_ROWS_MAX = 8;
++constexpr int PAGE_ROWS_MAX = 10;  // (mod) was 8: Gotchi points and Reset ROM
  constexpr int MENU_ROWS_SHOWN = 6;  // of the menu's own page, as in the Tamagotchi app
  static const int8_t PAGE_ROWS[PAGE_COUNT][PAGE_ROWS_MAX] = {
 -    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // Back on the menu itself, last: on with the game (the owner, 24 November)
 -    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_BACK, -1},
-+    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_POINTS, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK},  // (mod) Gotchi points  // Back on the menu itself, last: on with the game (the owner, 24 November)
++    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_POINTS, ROW_RESET, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // (mod) Gotchi points, Reset ROM  // Back on the menu itself, last: on with the game (the owner, 24 November)
 +    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_STRETCH, ROW_BACK, -1},  // (mod) Stretch to fit
  };
  static const char *const PAGE_TITLES[PAGE_COUNT] = {"Tamagotchi Pix", "Settings"};  // the menu is the game's: its name is the title
@@ -758,7 +759,15 @@ index a1fdc0d..9d778b8 100644
  static bool versionMissing = false;    // "Pix version" was pressed and the other game's file is not on the card
  
  static int brightness = BRIGHTNESS_DEFAULT;
-@@ -110,6 +115,8 @@ void menuBegin() {
+@@ -102,6 +107,7 @@ int menuBrightness() {
+   return brightness;
+ }
+ static bool powerOffArmed = false;      // "Power off" was pressed once: B again does it
++static bool resetArmed = false;         // (mod) "Reset ROM" was pressed once: B again restarts the toy
+ static bool usbArmed = false;           // the same for "Load files via USB": it saves the game and restarts the board
+ static uint16_t *panelCache = nullptr;  // the dimmed picture and the panel are slow to draw: kept, so a key press only redraws the rows
+ 
+@@ -110,6 +116,8 @@ void menuBegin() {
    brightness = prefs.getUChar(BRIGHTNESS_KEY, BRIGHTNESS_DEFAULT);
    if (brightness < BRIGHTNESS_MIN || brightness > BRIGHTNESS_MAX)
      brightness = BRIGHTNESS_DEFAULT;
@@ -767,7 +776,7 @@ index a1fdc0d..9d778b8 100644
    boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
    gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
    boardLoadingPanelGive();
-@@ -118,6 +125,11 @@ void menuBegin() {
+@@ -118,6 +126,11 @@ void menuBegin() {
  static void drawPanel(uint16_t *canvas, const char *title) {
    memset(canvas, 0, (size_t)UI_W * UI_H * 2);
    const uint16_t *picture = screenPicture();
@@ -779,16 +788,21 @@ index a1fdc0d..9d778b8 100644
    for (int y = 0; y < PIX_PICTURE_H; y++) {
      for (int x = 0; x < PIX_PICTURE_W; x++) {
        const uint16_t c = uiBlend(picture[y * PIX_PICTURE_W + x], 0, 10);
-@@ -180,6 +192,8 @@ static void drawRows(uint16_t *canvas, int selected) {
+@@ -180,9 +193,11 @@ static void drawRows(uint16_t *canvas, int selected) {
        snprintf(value, sizeof value, "%s", soundVolumeName());
      else if (row == ROW_COLOUR)
        snprintf(value, sizeof value, "%s", menuLookAccentName());
+-    else if ((row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_USB && usbArmed))
 +    else if (row == ROW_STRETCH)
 +      snprintf(value, sizeof value, "%s", screenStretch() ? "On" : "Off");
-     else if ((row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_USB && usbArmed))
++    else if ((row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_USB && usbArmed) || (row == ROW_RESET && resetArmed))
        snprintf(value, sizeof value, "Press B again");
-     menuLookRow(ROW_TOP + (i - scrollTop) * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
-@@ -196,6 +210,10 @@ static void drawRows(uint16_t *canvas, int selected) {
+-    menuLookRow(ROW_TOP + (i - scrollTop) * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
++    menuLookRow(ROW_TOP + (i - scrollTop) * rowH(), rowH(), i == selected, LABELS[row], value, (row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_RESET && resetArmed));
+   }
+   // Under the rows: only a warning, or what to do when something is missing (the owner, 24 November: no lines that describe a
+   // row); over the B key: one word on every row.
+@@ -196,6 +211,10 @@ static void drawRows(uint16_t *canvas, int selected) {
        }
        break;
      }
@@ -799,7 +813,36 @@ index a1fdc0d..9d778b8 100644
      case ROW_CAMERA:
        if (!cameraCount())  // nothing to show the toy yet: where pictures go
          menuLookHelp("Add pictures to /pix_camera.");
-@@ -609,6 +627,76 @@ static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
+@@ -231,6 +250,28 @@ static void saveEverything() {
+   esp_deep_sleep_start();
+ }
+ 
++// (mod) "Reset ROM", as in the Tamagotchi app's menu: the toy starts again, its pet and saves stay (the owner, 19 December: a restart,
++// nothing wiped). Every page the toy changed goes back into its file on the card, then the board restarts without /pix.sav: the toy
++// starts from its own flash, as the real one after its batteries were out (it may ask CONTINUE / RESET ALL: CONTINUE keeps the pet).
++// If the card cannot take the pages, the whole state is saved instead (as for Power off) and the toy goes on where it was.
++[[noreturn]] static void resetToy() {
++  Serial.println("[pix] Reset ROM: the toy's pages to the card, then it starts from its flash");
++  boardAudioOff();
++  gfx->fillScreen(RGB565_BLACK);
++  const int left = pixFlashWriteBack(-1);
++  if (left != 0) {
++    Serial.printf("[pix] Reset ROM: %d pages could not be written: saving the whole state instead\n", left);
++    saveEverything();
++  } else {
++    clocksSave();
++    pixFlashRemember();
++  }
++  delay(100);
++  ESP.restart();
++  for (;;)
++    delay(1000);
++}
++
+ // "Load files via USB" (the owner, 28 November: the row every app's menu has). Only the Tamagotchi app has the USB drive (TamaBoard's
+ // board_games.h says why): this game is saved as before any leaving, and the board restarts into that app, which runs the drive and
+ // restarts into this one when it ends; the Pix then goes on where it was. Returns only when the Tamagotchi app is not on the chip.
+@@ -609,6 +650,76 @@ static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
    setBand(0, UI_H);
  }
  
@@ -876,15 +919,36 @@ index a1fdc0d..9d778b8 100644
  void menuRun() {
    screenSetMenuOpen(true);
    delay(60);
-@@ -653,6 +741,7 @@ void menuRun() {
+@@ -625,7 +736,7 @@ void menuRun() {
+   Serial.println("[pix] menu open");
+   uiSetTarget(canvas);
+   int selected = 0;
+-  powerOffArmed = usbArmed = false;
++  powerOffArmed = usbArmed = resetArmed = false;
+   page = PAGE_MENU;
+   // Shows another page; back on the menu, "Settings" is selected.
+   auto showPage = [&](int newPage) {
+@@ -635,7 +746,7 @@ void menuRun() {
+       if (PAGE_ROWS[page][i] == ROW_SETTINGS)
+         selected = i;
+     }
+-    powerOffArmed = usbArmed = false;
++    powerOffArmed = usbArmed = resetArmed = false;
+     drawRows(canvas, selected);  // the kept panel has room for the page's title
+     pushWithTitle(canvas);
+   };
+@@ -651,8 +762,9 @@ void menuRun() {
+     bool redraw = false, whole = false;  // whole: something drew over the rows (the card list)
+     if (events & (MENU_DOWN | MENU_UP)) {
        selected = menuStep(selected, events, pageRowCount());
-       powerOffArmed = usbArmed = false;
+-      powerOffArmed = usbArmed = false;
++      powerOffArmed = usbArmed = resetArmed = false;
        versionMissing = false;
 +      pointsMissing = false;
        redraw = true;
      }
      const int row = PAGE_ROWS[page][selected];
-@@ -676,6 +765,13 @@ void menuRun() {
+@@ -676,6 +788,13 @@ void menuRun() {
          versionMissing = !switchVersion();  // returns only when the other file is missing
        } else if (row == ROW_CAMERA) {
          cameraNext();
@@ -898,13 +962,18 @@ index a1fdc0d..9d778b8 100644
        } else if (row == ROW_BRIGHTNESS) {
          brightness = brightness >= BRIGHTNESS_MAX ? BRIGHTNESS_MIN : brightness + 1;
          gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
-@@ -685,6 +781,9 @@ void menuRun() {
+@@ -685,6 +804,14 @@ void menuRun() {
        } else if (row == ROW_COLOUR) {  // the selection's colour in every app (board_menu_look.h)
          menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
          prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);
 +      } else if (row == ROW_STRETCH) {  // (mod) the renderer draws the new look when the menu closes
 +        screenSetStretch(!screenStretch());
 +        prefs.putBool(STRETCH_KEY, screenStretch());
++      } else if (row == ROW_RESET) {  // (mod) the first press asks, the second restarts the toy (its pet stays)
++        if (!resetArmed)
++          resetArmed = true;
++        else
++          resetToy();
        } else if (row == ROW_USB) {
          if (!usbArmed) {
            usbArmed = true;  // the first press asks, the second saves and restarts into the Tamagotchi app's USB drive
@@ -7059,7 +7128,7 @@ index 232a2f3..a446024 100644
 +static inline void meetsSnapshotSave() {}
  #endif
 diff --git a/firmware/tama/src/app/menus.cpp b/firmware/tama/src/app/menus.cpp
-index 2d24939..6808cc6 100644
+index 2d24939..d3b6238 100644
 --- a/firmware/tama/src/app/menus.cpp
 +++ b/firmware/tama/src/app/menus.cpp
 @@ -1,3 +1,4 @@
@@ -7175,7 +7244,7 @@ index 2d24939..6808cc6 100644
    ROW_DOWNLOADS,  // P's (VDP pierces are among them), iD L, iD and 4U, from the card only
    ROW_FIGURE,     // Tama-Go only: the figure stage
 +  ROW_EZ_POINTS,  // mod: EZ Gotchi, the Gotchi Points edited (statusbars.h)
-+  ROW_RESET_ROM,  // mod: "Reset ROM": the toy's reset button (the saved game stays: LOAD / CLEAR, the start screen, CONTINUE); not the classics
++  ROW_RESET_ROM,  // mod: "Reset ROM": the toy's reset button (the saved game stays: LOAD / CLEAR, the start screen, CONTINUE); in the classics, Uratama, v3: a restart from the save
    ROW_USB,        // "Load files via USB": the card as a drive on a PC (above Settings: the owner, 27 November)
    ROW_SETTINGS,   // opens the settings page
    ROW_POWER_OFF,
@@ -7224,8 +7293,8 @@ index 2d24939..6808cc6 100644
 +      continue;
 +    if (r == ROW_RESUME && game.isE0c6)
 +      continue;
-+    if (r == ROW_RESET_ROM && (game.isE0c6 || (game.isTamago && !tamagoIsTamaGoFriends())))  // a classic's reset button starts a new egg: not offered; (mod) nor for the Uratama / v3 (they go on from their save)
-+      continue;
++    // (mod) Reset ROM in every game now (the owner, 19 December): the game is saved and started again; the classics, the Uratama and the
++    // v3 go on from that save (a restart, nothing wiped: lifecycleResetGame is a switch to the same game, never a reload).
 +    if (r == ROW_TAP_WAKE && !touchAvailable())
 +      continue;
      if (r == ROW_SHAKE_SHOT && !shakeAvailable())
